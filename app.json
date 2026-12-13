@@ -125,9 +125,68 @@
           }
         ],
         "id": "ariston_boiler_status_changed"
+      },
+      {
+        "title": {
+          "en": "The hot water temperature changed",
+          "nl": "De temperatuur van het warme water is veranderd"
+        },
+        "hint": {
+          "en": "The temperature measured in the hot water tank. Only for installations that report it.",
+          "nl": "De temperatuur die in het warmwatervat gemeten wordt. Alleen bij installaties die hem doorgeven."
+        },
+        "args": [
+          {
+            "name": "device",
+            "type": "device",
+            "filter": "driver_id=thermostat"
+          }
+        ],
+        "tokens": [
+          {
+            "name": "temperature",
+            "type": "number",
+            "title": {
+              "en": "Hot water temperature",
+              "nl": "Temperatuur warm water"
+            },
+            "example": 48
+          }
+        ],
+        "id": "ariston_dhw_temperature_changed"
       }
     ],
     "conditions": [
+      {
+        "title": {
+          "en": "Hot water temperature !{{is|is not}} lower than",
+          "nl": "Temperatuur warm water !{{is|is niet}} lager dan"
+        },
+        "titleFormatted": {
+          "en": "Hot water temperature !{{is|is not}} lower than [[temperature]] °C",
+          "nl": "Temperatuur warm water !{{is|is niet}} lager dan [[temperature]] °C"
+        },
+        "hint": {
+          "en": "The temperature measured in the hot water tank. Not lower when the installation does not report it.",
+          "nl": "De temperatuur die in het warmwatervat gemeten wordt. Niet lager als de installatie hem niet doorgeeft."
+        },
+        "args": [
+          {
+            "name": "device",
+            "type": "device",
+            "filter": "driver_id=thermostat"
+          },
+          {
+            "name": "temperature",
+            "type": "number",
+            "min": 0,
+            "max": 90,
+            "step": 1,
+            "label": "°C"
+          }
+        ],
+        "id": "ariston_dhw_temperature_below"
+      },
       {
         "title": {
           "en": "System mode !{{is|is not}}",
@@ -230,6 +289,36 @@
       }
     ],
     "actions": [
+      {
+        "title": {
+          "en": "Set the hot water temperature",
+          "nl": "Zet de temperatuur van het warme water"
+        },
+        "titleFormatted": {
+          "en": "Set the hot water temperature to [[temperature]] °C",
+          "nl": "Zet het warme water op [[temperature]] °C"
+        },
+        "hint": {
+          "en": "Requires 'Allow writing' in the app settings. A temperature outside the range of your installation gives an error.",
+          "nl": "Hiervoor moet 'Schrijven toestaan' aan staan in de app-instellingen. Een temperatuur buiten de grenzen van je installatie geeft een fout."
+        },
+        "args": [
+          {
+            "name": "device",
+            "type": "device",
+            "filter": "driver_id=thermostat"
+          },
+          {
+            "name": "temperature",
+            "type": "number",
+            "min": 30,
+            "max": 80,
+            "step": 1,
+            "label": "°C"
+          }
+        ],
+        "id": "ariston_set_dhw_temperature"
+      },
       {
         "title": {
           "en": "Set the system mode",

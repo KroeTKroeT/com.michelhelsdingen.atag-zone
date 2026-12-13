@@ -4,6 +4,7 @@
 
 const Homey = require('homey');
 const { boilerStateMatches } = require('./lib/boiler');
+const { dhwBelow } = require('./lib/dhw');
 
 class AristonApp extends Homey.App {
   async onInit() {
@@ -28,6 +29,17 @@ class AristonApp extends Homey.App {
     }
   }
 
+  // Wordt aangeroepen door device.js als de warmwatertemperatuur verandert.
+  async fireDhwTemperatureChanged(device, temperature) {
+    if (!this._dhwTemperatureTrigger) return;
+    try {
+      // Kaart met device-arg: getDeviceTriggerCard, trigger(device, tokens).
+      await this._dhwTemperatureTrigger.trigger(device, { temperature });
+    } catch (err) {
+      this.log(`Hot water temperature trigger error: ${err.message}`);
+    }
+  }
+
   // -- Flow card registratie --
 
   async _registerFlowCards() {
@@ -44,6 +56,18 @@ class AristonApp extends Homey.App {
 
     const plantModeIs = this.homey.flow.getConditionCard('ariston_plant_mode_is');
     plantModeIs.registerRunListener(({ device, mode }) => device.getCapabilityValue('plant_mode') === mode);
+
+    this._dhwTemperatureTrigger = this.homey.flow.getDeviceTriggerCard(
+      'ariston_dhw_temperature_changed',
+    );
+
+    const dhwTemperatureBelow = this.homey.flow.getConditionCard('ariston_dhw_temperature_below');
+    dhwTemperatureBelow.registerRunListener(
+      ({ device, temperature }) => dhwBelow(device.getDhwTemperature(), temperature),
+    );
+
+    const setDhwTemperature = this.homey.flow.getActionCard('ariston_set_dhw_temperature');
+    setDhwTemperature.registerRunListener(({ device, temperature }) => device.setDhwTemperature(temperature));
   }
 
   async _checkPressureBelow(args) {

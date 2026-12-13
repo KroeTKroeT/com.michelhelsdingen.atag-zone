@@ -272,6 +272,60 @@ Geschreven op 07-12-2026, met `ZoneMode` op 3 (Time program):
 - Stand 3 stond 38 seconden aan, dus echt koelen is niet gemeten. Een
   doeltemperatuur schrijven in stand 3 ook niet.
 
+## Warm water en verbruik bij een warmtepomp (uitgelezen 13-12-2026)
+
+Zelfde toestel als hierboven (ATAG One Zone met lucht/water-warmtepomp en een
+voorraadvat).
+
+Warm water, in de gewone `dataItems`-aanvraag die de app al doet:
+
+| item | waarde | grenzen |
+|---|---|---|
+| `DhwStorageTemperature` | 50 °C, hele graden, alleen lezen | min -3277, max 3276 |
+| `DhwTemp` | 50 °C | 35 tot 65, stap 1 |
+| `DhwMode` | 2 Always active | 0 Disabled, 1 Time Based, 2 Always active |
+| `DhwTimeProgComfortTemp` | 50 °C | 35 tot 65 |
+| `DhwTimeProgEconomyTemp` | 35 °C | 35 tot 50 |
+
+- De drie `Antilegionella*`-items geven geen fout maar komen ook niet terug.
+- Een toestel zonder vatvoeler geeft bij `DhwStorageTemperature` zijn eigen
+  maximum terug (afspraak uit de referentie-library, hier niet zelf gezien).
+
+Verbruik: `GET remote/reports/{gw}/consSequencesApi8?usages=Ch,Dhw,Cooling`
+geeft een lijst van `{ k, p, v }`. `k` is 1 verwarmen, 2 warm water, 3 koelen;
+24 en 25 zijn op dit toestel exacte kopieen van 1 en 2. De perioden, zoals
+gemeten (de referentie-library noemt ze zelf een gok):
+
+| `p` | waarden | inhoud |
+|---|---|---|
+| 1 | 24 | vakken van twee uur op even uren in de lokale tijd van het toestel; het laatste is het laatst afgeronde vak (om 20:07 gelezen: 18-20 uur) |
+| 2 | 7 | hele dagen, de laatste is gisteren |
+| 3 | 42 op 13 december | hele dagen vanaf de 1e van de vorige maand, de laatste is gisteren |
+| 4 | 23 | hele maanden vanaf januari van vorig jaar tot en met vorige maand |
+
+- Er staan geen tijdstempels in het antwoord. De uitlijning van `p` 1 is
+  vastgesteld door de vakken naast een eigen meting van de warmtepomp op de
+  slimme meter te leggen: correlatie 0,93 bij "laatste vak eindigt om 20:00",
+  0,59 en 0,72 een uur eerder of later.
+- De twaalf vakken van gisteren tellen op tot de dagwaarde van gisteren, op
+  0,003 kWh na (afronding). `lib/energy.js` gebruikt precies dat als toets
+  voordat er een dag wordt bijgeteld.
+- Het is stroom, geen warmte: over 42 dagen 606 kWh volgens de cloud tegen
+  660 kWh uit de eigen meting op de slimme meter, per dag vrijwel gelijk op
+  (correlatie 0,997).
+- `GET remote/reports/{gw}/energyAccount` gaf `{ "LastMonth": [] }`.
+
+Geschreven op 14-12-2026, met `DhwMode` op 2 (Always active):
+
+- `DhwTemp` 50 -> 51 -> 50 wordt geaccepteerd en blijft staan, ook na een
+  herpoll en na een herstart van de app. De vattemperatuur was 45 °C en de
+  warmtepomp sloeg er niet op aan: tussen gewenst en gemeten zit dus een
+  marge van meer dan een paar graden.
+- Niet getest: de stand Time Based (mogelijk bepalen daar de twee
+  `DhwTimeProg*`-temperaturen het doel, zoals bij `ZoneComfortTemp` en het
+  tijdprogramma), en of een vak na zijn eerste verschijnen nog wordt
+  bijgesteld.
+
 ## Rate limits
 
 Niet expliciet tegen een limiet aangelopen bij de handvol requests in deze
