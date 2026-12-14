@@ -10,8 +10,17 @@
 
 const Homey = require('homey');
 const { isPlantDevice, resolveZoneNum } = require('../../lib/zones');
-const { dhwTargetFromData, dhwTargetValue, dhwTemperatureFromData } = require('../../lib/dhw');
+const {
+  DHW_TARGETS,
+  dhwModeCode,
+  dhwModeFromData,
+  dhwTargetFromData,
+  dhwTargetValue,
+  dhwTemperatureFromData,
+  offeredDhwModes,
+} = require('../../lib/dhw');
 const { energyTotals, energyUsages, supportsEnergy } = require('../../lib/energy');
+const { flowTemperatureFromMenu, heatPumpStateFromMenu } = require('../../lib/heatPump');
 const { boilerActiveFromData, featuresNeedRefresh } = require('../../lib/boiler');
 const { offeredPlantModes, plantModeCode, plantModeFromData } = require('../../lib/plantMode');
 const {
@@ -32,11 +41,22 @@ const ZONE_MODE_TIME_PROGRAM = 3;
 const UTC_OFFSET_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 // De cloud werkt het verbruik per twee uur bij; vaker vragen levert niets op.
 const ENERGY_POLL_MS = 30 * 60 * 1000;
+// Stand en aanvoer van de warmtepomp komen uit een aparte menuItems-aanvraag;
+// eens per kwartier houdt het aantal aanvragen laag.
+const HEAT_PUMP_POLL_MS = 15 * 60 * 1000;
 
 // Warm water en verbruik komen er alleen bij als het toestel ze levert, en
 // dan op een apparaat per installatie (zie isPlantDevice).
 const DHW_MEASURE = 'measure_temperature.dhw';
-const DHW_TARGET = 'target_temperature.dhw';
+const DHW_MODE = 'dhw_mode';
+const FLOW_TEMPERATURE = 'measure_temperature.flow';
+const HEAT_PUMP_STATE = 'heat_pump_state';
+// De gewenste temperatuur en de twee van het tijdprogramma (zie DHW_TARGETS).
+const DHW_TARGET_CAPABILITIES = {
+  target: 'target_temperature.dhw',
+  comfort: 'target_temperature.dhw_comfort',
+  economy: 'target_temperature.dhw_economy',
+};
 const ENERGY_CAPABILITIES = {
   total: 'meter_power',
   heating: 'meter_power.heating',
@@ -45,7 +65,10 @@ const ENERGY_CAPABILITIES = {
 };
 const TITLES = {
   [DHW_MEASURE]: { en: 'Hot water temperature', nl: 'Temperatuur warm water' },
-  [DHW_TARGET]: { en: 'Hot water target', nl: 'Warm water gewenst' },
+  'target_temperature.dhw': { en: 'Hot water target', nl: 'Warm water gewenst' },
+  'target_temperature.dhw_comfort': { en: 'Hot water comfort', nl: 'Warm water comfort' },
+  'target_temperature.dhw_economy': { en: 'Hot water economy', nl: 'Warm water eco' },
+  [FLOW_TEMPERATURE]: { en: 'Flow temperature', nl: 'Aanvoertemperatuur' },
   meter_power: { en: 'Energy heat pump', nl: 'Stroom warmtepomp' },
   'meter_power.heating': { en: 'Energy heating', nl: 'Stroom verwarmen' },
   'meter_power.dhw': { en: 'Energy hot water', nl: 'Stroom warm water' },
@@ -68,8 +91,12 @@ class AristonThermostatDevice extends Homey.Device {
     this._plantModesShown = null;
     this._optionsShown = {};
     this._dhwTemperature = null;
+    this._dhwMode = null;
+    this._dhwModesShown = null;
     this._hpmpSys = false;
     this._energyAt = 0;
+    this._heatPumpAt = 0;
+    this._heatPumpState = null;
     this._energyReason = undefined;
 
     const store = this.getStore();
@@ -98,8 +125,8 @@ class AristonThermostatDevice extends Homey.Device {
     } catch (err) {
       this.error(`Systeemstand toevoegen mislukt: ${err.message}`);
     }
-    if (this.hasCapability(DHW_TARGET)) {
-      this.registerCapabilityListener(DHW_TARGET, (value) => this.setDhwTemperature(value));
+    for (const id of [DHW_MODE, ...Object.values(DHW_TARGET_CAPABILITIES)]) {
+      if (this.hasCapability(id)) this._registerDhwListener(id);
     }
 
     this._schedulePoll(0);
@@ -231,6 +258,7 @@ class AristonThermostatDevice extends Homey.Device {
 
     // Verbruik is een extra; lukt het niet, dan blijft de thermostaat gewoon werken.
     await this._pollEnergy().catch((err) => this.log(`Verbruik niet bijgewerkt: ${err.message}`));
+    await this._pollHeatPump().catch((err) => this.log(`Warmtepomp niet bijgewerkt: ${err.message}`));
   }
 
   async _applyData(data) {
@@ -318,22 +346,32 @@ class AristonThermostatDevice extends Homey.Device {
     }
   }
 
-  // -- Warm water en verbruik --
+  // -- Warm water, verbruik en warmtepomp --
 
   // Voegt een capability toe zodra het toestel hem blijkt te leveren. Opties
   // zetten is duur en blijft bewaard, dus alleen als ze wijzigen.
   async _ensureCapability(id, options) {
     if (!this.hasCapability(id)) {
       await this.addCapability(id);
-      if (id === DHW_TARGET) {
-        this.registerCapabilityListener(DHW_TARGET, (value) => this.setDhwTemperature(value));
-      }
+      this._registerDhwListener(id);
     }
+    if (!options) return;
     const key = JSON.stringify(options);
     if (this._optionsShown[id] !== key) {
       await this.setCapabilityOptions(id, options);
       this._optionsShown[id] = key;
     }
+  }
+
+  // De tegels voor warm water die in te stellen zijn; andere capabilities
+  // hebben geen listener nodig.
+  _registerDhwListener(id) {
+    if (id === DHW_MODE) {
+      this.registerCapabilityListener(id, (value) => this.setDhwMode(value));
+      return;
+    }
+    const which = Object.keys(DHW_TARGET_CAPABILITIES).find((key) => DHW_TARGET_CAPABILITIES[key] === id);
+    if (which) this.registerCapabilityListener(id, (value) => this.setDhwTemperature(value, which));
   }
 
   async _applyDhw(data) {
@@ -342,6 +380,7 @@ class AristonThermostatDevice extends Homey.Device {
     const temperature = dhwTemperatureFromData(data);
     const previous = this._dhwTemperature;
     this._dhwTemperature = temperature;
+    this._dhwMode = dhwModeFromData(data);
     if (temperature !== null && previous !== null && previous !== temperature) {
       await this._fireDhwTrigger(temperature);
     }
@@ -353,18 +392,41 @@ class AristonThermostatDevice extends Homey.Device {
       await this.setCapabilityValue(DHW_MEASURE, temperature);
     }
 
-    const target = dhwTargetFromData(data);
-    if (target) {
-      const options = { title: TITLES[DHW_TARGET], setable: target.writable };
+    for (const [which, capability] of Object.entries(DHW_TARGET_CAPABILITIES)) {
+      const target = dhwTargetFromData(data, which);
+      if (!target) continue;
+      const options = { title: TITLES[capability], setable: target.writable };
       if (target.writable) Object.assign(options, { min: target.min, max: target.max, step: target.step });
-      await this._ensureCapability(DHW_TARGET, options);
-      await this.setCapabilityValue(DHW_TARGET, target.value);
+      await this._ensureCapability(capability, options);
+      await this.setCapabilityValue(capability, target.value);
     }
+
+    await this._applyDhwMode(data);
+  }
+
+  async _applyDhwMode(data) {
+    // Opties zetten is duur en blijft bewaard, dus alleen als de lijst wijzigt.
+    const offered = offeredDhwModes(data);
+    if (offered.length === 0) return;
+    await this._ensureCapability(DHW_MODE);
+    const key = offered.join(',');
+    if (key !== this._dhwModesShown) {
+      const { values } = this.homey.manifest.capabilities.dhw_mode;
+      await this.setCapabilityOptions(DHW_MODE, { values: values.filter((v) => offered.includes(v.id)) });
+      this._dhwModesShown = key;
+      this.log(`Warmwatermodi van dit toestel: ${key}`);
+    }
+    if (this._dhwMode) await this.setCapabilityValue(DHW_MODE, this._dhwMode);
   }
 
   // Voor de flowkaarten; null als het toestel geen warmwatertemperatuur meet.
   getDhwTemperature() {
     return this._dhwTemperature;
+  }
+
+  // Voor de flowkaarten; null als het toestel geen warmwatermodus heeft.
+  getDhwMode() {
+    return this._dhwMode;
   }
 
   async _fireDhwTrigger(temperature) {
@@ -404,6 +466,46 @@ class AristonThermostatDevice extends Homey.Device {
       if (totals[name] === undefined) continue;
       await this._ensureCapability(capability, { title: TITLES[capability] });
       await this.setCapabilityValue(capability, totals[name]);
+    }
+  }
+
+  // Stand en aanvoertemperatuur, alleen bij een warmtepomp. Een toestel dat de
+  // menu-items niet kent geeft een lege lijst, dan komt er geen tegel bij.
+  async _pollHeatPump() {
+    if (Date.now() - this._heatPumpAt < HEAT_PUMP_POLL_MS) return;
+    if (!isPlantDevice(this.getData(), this._features)) return;
+    // Ook na een mislukte poging pas over een kwartier opnieuw.
+    this._heatPumpAt = Date.now();
+
+    // Vult ook _hpmpSys uit de plants-respons.
+    await this._utcOffset();
+    if (!this._hpmpSys) return;
+
+    const menu = await this._client.getHeatPumpMenuItems(this._gw);
+
+    const flow = flowTemperatureFromMenu(menu);
+    if (flow !== null) {
+      await this._ensureCapability(FLOW_TEMPERATURE, { title: TITLES[FLOW_TEMPERATURE] });
+      await this.setCapabilityValue(FLOW_TEMPERATURE, flow);
+    }
+
+    const state = heatPumpStateFromMenu(menu);
+    if (state !== null) {
+      const previous = this._heatPumpState;
+      this._heatPumpState = state;
+      await this._ensureCapability(HEAT_PUMP_STATE);
+      await this.setCapabilityValue(HEAT_PUMP_STATE, state);
+      if (previous !== null && previous !== state) await this._fireHeatPumpTrigger(state);
+    }
+  }
+
+  async _fireHeatPumpTrigger(state) {
+    if (this.homey.app && typeof this.homey.app.fireHeatPumpStateChanged === 'function') {
+      try {
+        await this.homey.app.fireHeatPumpStateChanged(this, state);
+      } catch (err) {
+        this.log(`Trigger heat_pump_state_changed error: ${err.message}`);
+      }
     }
   }
 
@@ -499,26 +601,52 @@ class AristonThermostatDevice extends Homey.Device {
   }
 
   // Zonder underscore: de flowkaart in app.js gebruikt dezelfde weg als de tegel.
-  async setDhwTemperature(value) {
+  // which: target (de gewenste temperatuur), comfort of economy (tijdprogramma).
+  async setDhwTemperature(value, which = 'target') {
     if (!this._writeEnabled()) {
       throw new Error(
         "Schrijven naar de ketel staat uit. Zet 'Schrijven toestaan' aan in de "
         + 'app-instellingen om de warmwatertemperatuur te wijzigen.',
       );
     }
-    const wanted = dhwTargetValue(this._lastData, value);
-    const currentItem = findItem(this._lastData || {}, 'DhwTemp');
+    const wanted = dhwTargetValue(this._lastData, value, which);
+    const itemId = DHW_TARGETS[which];
+    const capability = DHW_TARGET_CAPABILITIES[which];
+    const currentItem = findItem(this._lastData || {}, itemId);
     const currentValue = currentItem ? currentItem.value : null;
 
     if (!this._client.isAuthenticated) {
       await this._client.login();
     }
-    await this._client.setProperty(this._gw, this._features, 'DhwTemp', wanted, currentValue, 0);
-    this._updateLastData('DhwTemp', 0, wanted);
-    this.log(`target_temperature.dhw -> ${wanted} (DhwTemp)`);
+    await this._client.setProperty(this._gw, this._features, itemId, wanted, currentValue, 0);
+    this._updateLastData(itemId, 0, wanted);
+    this.log(`${capability} -> ${wanted} (${itemId})`);
     this._schedulePoll(10000);
     // Bij een flowkaart zet Homey de waarde niet zelf.
-    if (this.hasCapability(DHW_TARGET)) await this.setCapabilityValue(DHW_TARGET, wanted);
+    if (this.hasCapability(capability)) await this.setCapabilityValue(capability, wanted);
+  }
+
+  async setDhwMode(value) {
+    if (!this._writeEnabled()) {
+      throw new Error(
+        "Schrijven naar de ketel staat uit. Zet 'Schrijven toestaan' aan in de "
+        + 'app-instellingen om de warmwatermodus te wijzigen.',
+      );
+    }
+    const code = dhwModeCode(this._lastData, value);
+    const currentItem = findItem(this._lastData || {}, 'DhwMode');
+    const currentValue = currentItem ? currentItem.value : null;
+
+    if (!this._client.isAuthenticated) {
+      await this._client.login();
+    }
+    await this._client.setProperty(this._gw, this._features, 'DhwMode', code, currentValue, 0);
+    this._updateLastData('DhwMode', 0, code);
+    this._dhwMode = value;
+    this.log(`dhw_mode -> ${value} (DhwMode=${code})`);
+    this._schedulePoll(10000);
+    // Bij een flowkaart zet Homey de waarde niet zelf.
+    if (this.hasCapability(DHW_MODE)) await this.setCapabilityValue(DHW_MODE, value);
   }
 
   async onDeleted() {

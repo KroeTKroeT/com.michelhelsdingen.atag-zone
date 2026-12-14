@@ -40,6 +40,17 @@ class AristonApp extends Homey.App {
     }
   }
 
+  // Wordt aangeroepen door device.js als de stand van de warmtepomp verandert.
+  async fireHeatPumpStateChanged(device, state) {
+    if (!this._heatPumpStateTrigger) return;
+    try {
+      // Kaart met device-arg: getDeviceTriggerCard, trigger(device, tokens).
+      await this._heatPumpStateTrigger.trigger(device, { state });
+    } catch (err) {
+      this.log(`Heat pump state trigger error: ${err.message}`);
+    }
+  }
+
   // -- Flow card registratie --
 
   async _registerFlowCards() {
@@ -61,6 +72,10 @@ class AristonApp extends Homey.App {
       'ariston_dhw_temperature_changed',
     );
 
+    this._heatPumpStateTrigger = this.homey.flow.getDeviceTriggerCard(
+      'ariston_heat_pump_state_changed',
+    );
+
     const dhwTemperatureBelow = this.homey.flow.getConditionCard('ariston_dhw_temperature_below');
     dhwTemperatureBelow.registerRunListener(
       ({ device, temperature }) => dhwBelow(device.getDhwTemperature(), temperature),
@@ -68,6 +83,17 @@ class AristonApp extends Homey.App {
 
     const setDhwTemperature = this.homey.flow.getActionCard('ariston_set_dhw_temperature');
     setDhwTemperature.registerRunListener(({ device, temperature }) => device.setDhwTemperature(temperature));
+
+    const setDhwProgramTemperature = this.homey.flow.getActionCard('ariston_set_dhw_program_temperature');
+    setDhwProgramTemperature.registerRunListener(
+      ({ device, program, temperature }) => device.setDhwTemperature(temperature, program),
+    );
+
+    const setDhwMode = this.homey.flow.getActionCard('ariston_set_dhw_mode');
+    setDhwMode.registerRunListener(({ device, mode }) => device.setDhwMode(mode));
+
+    const dhwModeIs = this.homey.flow.getConditionCard('ariston_dhw_mode_is');
+    dhwModeIs.registerRunListener(({ device, mode }) => device.getDhwMode() === mode);
   }
 
   async _checkPressureBelow(args) {

@@ -291,6 +291,24 @@ Warm water, in de gewone `dataItems`-aanvraag die de app al doet:
 - Een toestel zonder vatvoeler geeft bij `DhwStorageTemperature` zijn eigen
   maximum terug (afspraak uit de referentie-library, hier niet zelf gezien).
 
+Menu-items, elke groep in een eigen aanvraag (`GET menuItems/{gw}?menuItems=...`):
+
+| id | naam in de referentie-library | antwoord |
+|---|---|---|
+| 119 | SIGNAL_STRENGTH | 50 % |
+| 124 | CH_RETURN_TEMP | komt niet terug |
+| 127 | DHW_FLOW_RATE | komt niet terug |
+| 337 | CH_BACKUP_RESISTANCE_1 | 0, opties OFF en ON |
+| 340 | HP_MODE | 1, met twintig opties (0 is OFF); de cloud levert de tekst per code mee in `options` |
+| 341 | HP_OUTSIDE_AIR_TEMP | 9 °C |
+| 348 | HP_WATER_FLOW_TEMP | 27 °C |
+| 349 | CH_FLOW_TEMP_SYSTEM | 32 °C |
+
+- Een id dat het toestel niet kent valt stil uit het antwoord weg (124 naast
+  119); de rest van de groep komt gewoon terug.
+- `ChFlowSetpointTemp` (dataItems) gaf 30 °C. De app gebruikt 349 als
+  aanvoertemperatuur en 340 als stand van de warmtepomp.
+
 Verbruik: `GET remote/reports/{gw}/consSequencesApi8?usages=Ch,Dhw,Cooling`
 geeft een lijst van `{ k, p, v }`. `k` is 1 verwarmen, 2 warm water, 3 koelen;
 24 en 25 zijn op dit toestel exacte kopieen van 1 en 2. De perioden, zoals
@@ -321,10 +339,17 @@ Geschreven op 14-12-2026, met `DhwMode` op 2 (Always active):
   herpoll en na een herstart van de app. De vattemperatuur was 45 °C en de
   warmtepomp sloeg er niet op aan: tussen gewenst en gemeten zit dus een
   marge van meer dan een paar graden.
-- Niet getest: de stand Time Based (mogelijk bepalen daar de twee
-  `DhwTimeProg*`-temperaturen het doel, zoals bij `ZoneComfortTemp` en het
-  tijdprogramma), en of een vak na zijn eerste verschijnen nog wordt
-  bijgesteld.
+- `DhwTimeProgComfortTemp` 50 -> 51 -> 50 wordt geaccepteerd, en `DhwTemp`
+  ging bij de herpoll mee naar 51 en weer naar 50. In Always active zijn
+  het dus twee namen voor dezelfde instelling.
+- `DhwTimeProgEconomyTemp` 35 -> 36 -> 35 wordt geaccepteerd; `DhwTemp`
+  bleef 50.
+- `DhwMode` 2 -> 1 -> 2 wordt geaccepteerd en blijft staan na een herpoll.
+  In stand 1 (Time Based), om 12:04 op een maandag, bleef `DhwTemp` 50.
+  De stand stond anderhalve minuut aan, dus of het toestel in de eco-uren
+  de eco-temperatuur volgt is niet gezien.
+- Niet getest: of `DhwTemp` in de eco-uren van Time Based verandert, en of
+  een vak van het verbruik na zijn eerste verschijnen nog wordt bijgesteld.
 
 ## Rate limits
 
